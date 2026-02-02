@@ -1,0 +1,171 @@
+import os
+import time
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import (
+    ApplicationBuilder, CommandHandler, CallbackQueryHandler,
+    MessageHandler, ContextTypes, filters
+)
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+
+ADMIN_ID = 6185091342
+UPI_ID = "factzone3741@oksbi"
+RECEIVER_NAME = "ROHIT ROHIT"
+
+DELIVERY_TIME = "⏱ Delivered within 15 minutes after approval"
+
+COURSES = {
+    "basic": {"name": "XYRO BASIC", "price": 1999, "group_id": -1002877715442},
+    "pro": {"name": "XYRO PRO", "price": 6999, "group_id": -1003621018377},
+
+    "mentor": {"name": "Personal Mentorship", "price": 15000, "group_id": None},
+
+    "amazon": {"name": "Amazon Gift Card ₹10,000", "price": 4000, "group_id": None},
+    "gplay": {"name": "Google Play Gift Card ₹10,000", "price": 4000, "group_id": None},
+    "flipkart": {"name": "Flipkart Gift Card ₹10,000", "price": 4000, "group_id": None},
+
+    "cmc7": {"name": "CMC Balance 7K", "price": 999, "group_id": None},
+    "cmc12": {"name": "CMC Balance 12K", "price": 1999, "group_id": None},
+    "cmc29": {"name": "CMC Balance 29.5K", "price": 2499, "group_id": None},
+}
+
+LINK_EXPIRY_SECONDS = 10 * 60
+pending_payments = {}
+
+# ---------- START ----------
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    kb = []
+    for key, c in COURSES.items():
+        kb.append([InlineKeyboardButton(f"{c['name']} – ₹{c['price']}", callback_data=f"course_{key}")])
+
+    await update.message.reply_text(
+        "📦 *Select Product / Course:*",
+        reply_markup=InlineKeyboardMarkup(kb),
+        parse_mode="Markdown"
+    )
+
+# ---------- COURSE SELECT ----------
+async def course_select(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    course_key = query.data.split("_", 1)[1]
+    course = COURSES[course_key]
+
+    pending_payments[query.from_user.id] = {"course_key": course_key}
+
+    await query.message.reply_text(
+        f"💰 *Payment Details*\n\n"
+        f"📦 Item: *{course['name']}*\n"
+        f"💵 Price: *₹{course['price']}*\n\n"
+        f"🔹 UPI ID: `{UPI_ID}`\n"
+        f"🔹 Receiver: *{RECEIVER_NAME}*\n\n"
+        f"📨 Send:\n"
+        f"1️⃣ UTR Number\n"
+        f"2️⃣ Payment Screenshot\n\n"
+        f"{DELIVERY_TIME}",
+        parse_mode="Markdown"
+    )
+
+# ---------- RECEIVE PAYMENT ----------
+async def receive_payment(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.message.from_user.id
+    if user_id not in pending_payments:
+        return
+
+    data = pending_payments[user_id]
+
+    if update.message.text:
+        data["utr"] = update.message.text
+        await update.message.reply_text("📸 Now send payment screenshot.")
+        return
+
+    if update.message.photo:
+        if "utr" not in data:
+            await update.message.reply_text("❌ Send UTR first.")
+            return
+
+        data["photo"] = update.message.photo[-1].file_id
+        data["username"] = update.message.from_user.username or "No Username"
+
+        course = COURSES[data["course_key"]]
+
+        kb = [[
+            InlineKeyboardButton("✅ Approve", callback_data=f"approve_{user_id}"),
+            InlineKeyboardButton("❌ Reject", callback_data=f"reject_{user_id}")
+        ]]
+
+        await context.bot.send_photo(
+            ADMIN_ID,
+            photo=data["photo"],
+            caption=(
+                f"💳 *New Payment*\n\n"
+                f"👤 User ID: `{user_id}`\n"
+                f"👤 Username: {data['username']}\n"
+                f"📦 Item: {course['name']}\n"
+                f"💰 Amount: ₹{course['price']}\n"
+                f"🔢 UTR: `{data['utr']}`"
+            ),
+            reply_markup=InlineKeyboardMarkup(kb),
+            parse_mode="Markdown"
+        )
+
+        await update.message.reply_text("⏳ Payment submitted. Waiting for approval.")
+
+# ---------- ADMIN ACTION ----------
+async def admin_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    if query.from_user.id != ADMIN_ID:
+        return
+
+    action, user_id = query.data.split("_")
+    user_id = int(user_id)
+
+    if user_id not in pending_payments:
+        await query.message.edit_caption("❌ Request expired.")
+        return
+
+    data = pending_payments.pop(user_id)
+    course = COURSES[data["course_key"]]
+
+    if action == "reject":
+        await context.bot.send_message(user_id, "❌ Payment rejected.")
+        await query.message.edit_caption("❌ Rejected.")
+        return
+
+    if course["group_id"]:
+        invite = await context.bot.create_chat_invite_link(
+            chat_id=course["group_id"],
+            member_limit=1,
+            expire_date=int(time.time()) + LINK_EXPIRY_SECONDS
+        )
+        msg = f"🔗 Join link (10 min):\n{invite.invite_link}"
+    else:
+        msg = "📦 Your order is approved.\n⏱ You’ll receive delivery within 15 minutes."
+
+    await context.bot.send_message(
+        user_id,
+        f"✅ *Payment Approved!*\n\n"
+        f"📦 {course['name']}\n"
+        f"{msg}",
+        parse_mode="Markdown"
+    )
+
+    await query.message.edit_caption("✅ Approved & user notified.")
+
+# ---------- MAIN ----------
+def main():
+    app = ApplicationBuilder().token(BOT_TOKEN).build()
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CallbackQueryHandler(course_select, pattern="^course_"))
+    app.add_handler(CallbackQueryHandler(admin_action, pattern="^(approve|reject)_"))
+    app.add_handler(MessageHandler(filters.TEXT | filters.PHOTO, receive_payment))
+
+    print("Bot running...")
+    app.run_polling()
+
+if __name__ == "__main__":
+    main()
